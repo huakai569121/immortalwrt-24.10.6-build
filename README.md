@@ -1,0 +1,92 @@
+# ImmortalWrt 24.10.6 云编译项目
+
+OpenClash + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4，x86/64 平台。
+
+## 编译前检查结论（2026-12-06 核实）
+
+| 检查项 | 结果 |
+|---|---|
+| 源码 tag | `v24.10.6` 存在（另有 v24.10.7） |
+| OpenClash 包 | `immortalwrt/luci` 的 `openwrt-24.10` 分支 `applications/luci-app-openclash`，feeds 自动拉取 |
+| sonic-fullcone | `mufeng05/openwrt-sonic-fullcone` master 分支脚本，支持内核 6.6 / 24.10 / fw4，IPv6 fullcone 可用 |
+| 内核符号 | `kmod-nft-tproxy`、`kmod-nft-nat`、`kmod-nf-nat6`、`kmod-nft-offload`、`kmod-tun`、`kmod-inet-diag`、`kmod-tcp-bbr` 均在 v24.10.6 的 `netfilter.mk` / `netsupport.mk` 中确认存在 |
+| 防火墙路线 | 24.10 默认 Firewall4/nftables，配置中已排除 firewall3/iptables/ip6tables/ipset |
+| rootfs 分区 | 设 1024MB（默认仅 160MB 装不下 OpenClash）；镜像 gzip 后约 100MB 可上传 artifact，刷机后扩容到整盘 |
+
+**修正记录**：原需求中的 `ip6tables-mod-nat` 属于 iptables 路线，与 nftables 冲突，已移除；IPv6 NAT 改用 `kmod-nf-nat6` + `kmod-nft-nat`，IPv6 代理由 OpenClash 的 nft-tproxy 处理。**rootfs 5G 已改为 1G**，理由见下。
+
+## 为什么 rootfs 不设 5G
+
+1. GitHub Actions artifact 上传有大小限制，5G 镜像传不上去；
+2. ext4-combined 镜像刷到硬盘后，分区表后面是空闲空间，用官方脚本一键扩到整盘即可；
+3. 1024MB 足够容纳 OpenClash 全量 GeoSite/GeoIP 规则 + sonic-fullcone 补丁 + 日常插件。
+
+## 使用步骤
+
+### 1. 建仓库并上传文件
+
+在 GitHub 新建一个仓库（建议私有），把本项目全部文件上传：
+
+- `.github/workflows/build.yml`
+- `.config`
+- `README.md`
+
+注意 `.github` 是隐藏目录，用 `git` 推送最稳妥：
+
+```bash
+git init
+git add .github .config README.md
+git commit -m "ImmortalWrt 24.10.6 build config"
+git remote add origin https://github.com/<你的用户名>/<仓库名>.git
+git push -u origin main
+```
+
+### 2. 触发编译
+
+推送后 workflow 自动触发；也可在 Actions 页面手动点 **Run workflow**。
+
+编译约 1.5–3 小时。完成后在 Actions 运行页底部 **Artifacts** 下载固件。
+
+### 3. 刷机
+
+下载 `*-generic-ext4-combined.img.gz`，解压后用 balenaEtcher 或 dd 写入 X86 硬盘。
+
+### 4. 刷机后扩容到整盘
+
+```bash
+# 备份配置
+sysupgrade -b /tmp/backup.tar.gz
+# 用 scp 拉到本地保存
+
+opkg update
+opkg install parted losetup resize2fs blkid e2fsprogs
+
+wget -O expand-root.sh "https://openwrt.org/_export/code/docs/guide-user/advanced/expand_root?codeblock=3"
+chmod +x expand-root.sh
+. ./expand-root.sh
+sh /etc/uci-defaults/70-rootpt-resize
+```
+
+会自动扩分区 → 重启 → 扩文件系统 → 再重启。`df -h` 确认根分区变成约 500G。
+
+### 5. 启用 fullcone
+
+```bash
+uci set firewall.@defaults[0].fullcone='1'
+uci set firewall.@zone[1].fullcone='1'
+uci commit firewall
+/etc/init.d/firewall restart
+
+nft list ruleset | grep fullcone
+```
+
+### 6. OpenClash 配置要点
+
+- 运行模式：**Fake-IP + TUN**
+- 内核版本若为 0.48.x，TUN stack 改成 `mixed`（默认 `mips` 在旧内核会启动失败）
+- DNS：你已有 AGH 192.168.2.2:3000，建议 AGH 只做去广告，DNS 交给 OpenClash，避免 fake-ip 双栈打架
+- 单节点：手动填节点即可，无需订阅、策略组、测速
+
+## 合规提示
+
+以上仅讨论技术实现，实际使用请遵守当地法律法规。
