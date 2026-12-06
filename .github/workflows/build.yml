@@ -1,3 +1,21 @@
+# =============================================================================
+# 修复版 workflow —— 备份文件，不会自动运行
+#
+# 用法：确认后执行
+#   cp build.fixed.yml .github/workflows/build.yml
+#   git add .github/workflows/build.yml && git commit -m "fix: fail-fast build" && git push
+# 推送即触发一次新编译（public 仓库 4 vCPU，分钟数不限）
+#
+# 修复内容（相对原 build.yml）：
+#   1. 去掉 `|| make -j1 V=s` 陷阱
+#      原写法一旦并行编译中有任一包报错，会静默降级成单线程从头继续，耗时暴涨 3–4 倍。
+#      这是旧任务跑 4h24m、新任务跑 2h 的可疑主因。
+#   2. 编译输出 tee 到 build.log，失败时自动提取错误行并作为 artifact 上传（保留 3 天）
+#   3. 每 4 分钟打印心跳（日志行数 + 最后修改时间），Actions 页面可实时看到进度，
+#      也能一眼判断是否卡死（最后修改时间超过 10 分钟会显式告警）
+#   4. artifact retention-days 30 → 7，避免 500MB 账号级配额被旧固件占满
+# =============================================================================
+
 name: Build ImmortalWrt 24.10.6 (OpenClash + fullcone + IPv6)
 
 on:
@@ -97,15 +115,110 @@ jobs:
             grep -q "^${sym}=y$" .config || { echo "ERROR: $sym 未启用"; exit 1; }
           done
 
+      # ---------- 快速前置检查：10 分钟内暴露 firewall4 类问题，不必干等 3 小时 ----------
+      - name: Fast preflight (deps + firewall4 prepare)
+        run: |
+          cd openwrt
+          echo "===== 1) firewall4 的依赖是否被 defconfig 正确选中 ====="
+          MISS=0
+          for s in CONFIG_PACKAGE_kmod-nft-core CONFIG_PACKAGE_kmod-nft-fib \
+                   CONFIG_PACKAGE_kmod-nft-offload CONFIG_PACKAGE_kmod-nft-nat \
+                   CONFIG_PACKAGE_kmod-nft-fullcone CONFIG_PACKAGE_nftables-json \
+                   CONFIG_PACKAGE_ucode-mod-fs CONFIG_PACKAGE_ucode-mod-ubus \
+                   CONFIG_PACKAGE_ucode-mod-uci; do
+            if grep -q "^${s}=y$" .config; then echo "  OK   ${s}=y"; else echo "  MISS ${s}"; MISS=$((MISS+1)); fi
+          done
+          echo "缺失项: $MISS"
+          echo "===== 2) firewall4 prepare（解包+打补丁）V=s ====="
+          if make package/network/config/firewall4/prepare V=s > fw4_prepare.log 2>&1; then
+            echo "  ✅ prepare 成功——补丁可正常应用"
+            tail -15 fw4_prepare.log
+          else
+            echo "  ❌ prepare 失败，输出如下 ↓↓↓"
+            tail -60 fw4_prepare.log
+            # 只有确认是补丁层面失败才中止；环境类问题不拦路
+            if grep -qE 'Hunk .* FAILED|patch.*reject|\.rej|does not apply|malformed patch' fw4_prepare.log; then
+              echo "  >>> 判定为补丁应用失败，中止编译"
+              exit 1
+            fi
+            echo "  >>> 未匹配到补丁错误特征，可能是环境问题，继续往下走（真正的错误会在编译阶段暴露）"
+          fi
+
       - name: Download dl sources (parallel)
         run: |
           cd openwrt
-          make -j$(nproc) download || make -j1 download
+          make -j"$(nproc)" download \
+            || { echo "!! 并行下载失败，改单线程重试（仅下载阶段，代价很小）"; make -j1 download; }
 
+      # ---------------- 关键修复：编译步骤 ----------------
       - name: Build firmware
         run: |
           cd openwrt
-          make -j$(nproc) || make -j1 V=s
+          JOBS=$(nproc)
+          LOG="$GITHUB_WORKSPACE/build.log"
+          echo "并行度 -j$JOBS | 日志 $LOG"
+          : > "$LOG"
+
+          # 心跳：每 4 分钟打印进度，可判断是否卡死
+          (
+            while true; do
+              sleep 240
+              IDLE=$(( ( $(date +%s) - $(stat -c %Y "$LOG") ) / 60 ))
+              echo "----- heartbeat $(date -u '+%H:%M:%S') UTC | 日志 $(wc -l < "$LOG") 行 | 空闲 ${IDLE} 分钟 -----"
+              if [ "$IDLE" -ge 10 ]; then
+                echo "!!! 警告：编译日志已 ${IDLE} 分钟无更新，可能卡死"
+              fi
+              tail -3 "$LOG" 2>/dev/null || true
+            done
+          ) &
+          HEART=$!
+
+          set +e
+          make -j"$JOBS" 2>&1 | tee -a "$LOG"
+          RC=${PIPESTATUS[0]}
+          set -e
+
+          kill "$HEART" 2>/dev/null || true
+          echo "===== make 退出码: $RC ====="
+          echo "===== 日志总行数: $(wc -l < "$LOG") ====="
+          exit "$RC"
+
+      # ---------------- 失败时把错误落盘并上传 ----------------
+      - name: Extract build errors
+        if: failure()
+        run: |
+          LOG="$GITHUB_WORKSPACE/build.log"
+          mkdir -p errout
+          if [ ! -f "$LOG" ]; then
+            echo "build.log 不存在——失败发生在编译步骤之前" | tee errout/errors.txt
+            exit 0
+          fi
+
+          echo "===== 1) 顶层失败摘要 =====" | tee errout/errors.txt
+          grep -nE '\*\*\* \[|ERROR:|Error [0-9]|error:' "$LOG" | tail -60 | tee -a errout/errors.txt
+
+          # 从 "ERROR: package/X failed to build" 里取出真正的失败包
+          PKG=$(grep -oE 'ERROR: (package|feeds)/[^ ]+ failed to build' "$LOG" | tail -1 | awk '{print $2}')
+          echo "" | tee -a errout/errors.txt
+          if [ -n "$PKG" ]; then
+            echo "===== 2) 定位到失败包: $PKG —— 用 V=s 单独重跑，抓真实错误 =====" | tee -a errout/errors.txt
+            cd openwrt
+            make "$PKG"/compile V=s > "$GITHUB_WORKSPACE/errout/pkg_error.log" 2>&1 || true
+            tail -200 "$GITHUB_WORKSPACE/errout/pkg_error.log" | tee -a errout/errors.txt
+          else
+            echo "未能从日志解析出失败包名" | tee -a errout/errors.txt
+            echo "===== 日志末尾 400 行 =====" >> errout/errors.txt
+            tail -400 "$LOG" >> errout/errors.txt
+          fi
+
+      - name: Upload error log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-error-log
+          path: errout/errors.txt
+          retention-days: 3
+          if-no-files-found: ignore
 
       - name: Collect firmware
         run: |
@@ -120,7 +233,7 @@ jobs:
         with:
           name: immortalwrt-24.10.6-x86-64-openclash-fullcone
           path: artifacts/*
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
 
       - name: Build summary
