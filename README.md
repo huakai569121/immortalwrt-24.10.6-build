@@ -1,6 +1,6 @@
 # ImmortalWrt 24.10.6 云编译项目
 
-OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4，x86/64 平台。
+OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4 + iStoreOS 风格 UI（首页/主题/商店），x86/64 平台。
 
 ## 编译前检查结论（2026-12-06 核实）
 
@@ -12,6 +12,7 @@ OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4
 | 内核符号 | `kmod-nft-tproxy`、`kmod-nft-nat`、`kmod-nf-nat6`、`kmod-nft-offload`、`kmod-tun`、`kmod-inet-diag`、`kmod-tcp-bbr` 均在 v24.10.6 的 `netfilter.mk` / `netsupport.mk` 中确认存在 |
 | OpenAppFilter | `destan19/OpenAppFilter` master（最近提交 2026-12-02）；内核模块用 `nf_register_net_hooks` 挂 `NF_INET_PRE_ROUTING`，是 netfilter 通用钩子，不依赖 iptables/nftables 规则表，与 sonic-fullcone（NAT 表）挂点不同；workflow 中 clone 到 `package/OpenAppFilter` 随固件编译 |
 | 防火墙路线 | 24.10 默认 Firewall4/nftables，配置中已排除 firewall3/iptables/ip6tables/ipset |
+| iStoreOS 风格 | 3 个 feed：`istoreos/istore`(main)、`linkease/nas-packages-luci`(main)、`linkease/nas-packages`(master)。首页=`luci-app-quickstart`，主题=`luci-theme-istorenas`(依赖 argon)，商店=`luci-app-store`+`luci-lib-taskd`/`luci-lib-xterm`/`taskd`。`quickstart` 服务要求 x86_64/aarch64/arm，本平台匹配 |
 | rootfs 分区 | 设 1024MB（默认仅 160MB 装不下 OpenClash）；镜像 gzip 后约 100MB 可上传 artifact，刷机后扩容到整盘 |
 
 **修正记录**：原需求中的 `ip6tables-mod-nat` 属于 iptables 路线，与 nftables 冲突，已移除；IPv6 NAT 改用 `kmod-nf-nat6` + `kmod-nft-nat`，IPv6 代理由 OpenClash 的 nft-tproxy 处理。**rootfs 5G 已改为 1G**，理由见下。
@@ -90,7 +91,19 @@ nft list ruleset | grep fullcone
 - 与 OpenClash 共存：两者都挂 PREROUTING，OAF 做识别/拦截、OpenClash 做重定向。建议初期 OAF 只开统计和观察，拦截规则小范围试用，确认不影响代理分流后再扩大
 - 验证内核模块加载：`lsmod | grep oaf`；查看识别记录：`appfilter` 服务日志
 
-### 7. OpenClash 配置要点
+### 7. iStoreOS 风格说明
+
+- 刷机后 LuCI 首页即 iStoreOS 风格向导页（quickstart），默认主题 `istorenas`，默认语言中文
+- 侧边栏有 **iStore 商店**（`luci-app-store`），可在线安装更多插件
+- 主题和首页由 `files/etc/uci-defaults/99_istoreos_style` 在首次启动时设置；如需改回原生主题：
+  ```bash
+  uci set luci.main.mediaurlbase=/luci-static/bootstrap
+  uci commit luci
+  ```
+- 注意：iStore 商店装的插件来自第三方源，可能与已编译的 OpenClash/OAF 有依赖冲突。**建议只从商店装不碰网络栈的工具**，不要装第二个代理插件
+- quickstart 服务会接管首次配置向导，只在你 x86_64 平台上运行
+
+### 8. OpenClash 配置要点
 
 - 运行模式：**Fake-IP + TUN**
 - 内核版本若为 0.48.x，TUN stack 改成 `mixed`（默认 `mips` 在旧内核会启动失败）

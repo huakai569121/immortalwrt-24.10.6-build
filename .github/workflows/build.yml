@@ -33,6 +33,17 @@ jobs:
           cd openwrt
           echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
 
+      - name: Add iStoreOS feeds (quickstart / store / theme)
+        run: |
+          cd openwrt
+          cat >> feeds.conf.default <<'EOF'
+src-git istore https://github.com/istoreos/istore.git;main
+src-git nasluci https://github.com/linkease/nas-packages-luci.git;main
+src-git nas https://github.com/linkease/nas-packages.git;master
+EOF
+          echo "--- feeds.conf.default ---"
+          tail -5 feeds.conf.default
+
       - name: Update feeds
         run: |
           cd openwrt
@@ -54,15 +65,45 @@ jobs:
           echo "--- OAF packages ---"
           ls package/OpenAppFilter/
 
+      - name: Clone argon theme (dependency of istorenas theme)
+        run: |
+          cd openwrt
+          git clone --depth 1 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
+          echo "--- argon cloned ---"
+
+      - name: Set iStoreOS style as default (theme + homepage)
+        run: |
+          cd openwrt
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/99_istoreos_style <<'EOF'
+#!/bin/sh
+# 默认使用 iStoreOS 风格主题
+uci -q batch <<-EOU >/dev/null
+    set luci.main.mediaurlbase=/luci-static/istorenas
+    set luci.main.lang=zh_cn
+    commit luci
+EOU
+# 首页指向 quickstart 向导页
+uci -q batch <<-EOU >/dev/null
+    set luci.core.homepage=/cgi-bin/luci/admin/quickstart
+    commit luci
+EOU
+rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
+exit 0
+EOF
+          chmod +x files/etc/uci-defaults/99_istoreos_style
+          echo "--- uci-default created ---"
+          cat files/etc/uci-defaults/99_istoreos_style
+
       - name: Install config
         run: |
           cd openwrt
           cp ../.config .config
           make defconfig
           echo "--- key config check ---"
-          grep -E 'CONFIG_TARGET_ROOTFS_PARTSIZE|CONFIG_PACKAGE_luci-app-openclash|CONFIG_PACKAGE_luci-app-oaf|CONFIG_PACKAGE_kmod-oaf|CONFIG_PACKAGE_kmod-nft-tproxy|CONFIG_PACKAGE_dnsmasq-full|CONFIG_PACKAGE_kmod-nft-nat|CONFIG_PACKAGE_kmod-nf-nat6|CONFIG_PACKAGE_kmod-nft-offload|CONFIG_PACKAGE_firewall4' .config
+          grep -E 'CONFIG_TARGET_ROOTFS_PARTSIZE|CONFIG_PACKAGE_luci-app-openclash|CONFIG_PACKAGE_luci-app-oaf|CONFIG_PACKAGE_kmod-oaf|CONFIG_PACKAGE_luci-app-quickstart|CONFIG_PACKAGE_luci-app-store|CONFIG_PACKAGE_luci-theme-istorenas|CONFIG_PACKAGE_kmod-nft-tproxy|CONFIG_PACKAGE_dnsmasq-full|CONFIG_PACKAGE_kmod-nft-nat|CONFIG_PACKAGE_kmod-nf-nat6|CONFIG_PACKAGE_kmod-nft-offload|CONFIG_PACKAGE_firewall4' .config
           echo "--- config sanity: 必须全部命中，否则编译产物会缺功能 ---"
-          for sym in CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_luci-app-oaf CONFIG_PACKAGE_kmod-oaf CONFIG_PACKAGE_kmod-nft-tproxy CONFIG_PACKAGE_dnsmasq-full CONFIG_PACKAGE_kmod-nft-nat CONFIG_PACKAGE_kmod-nf-nat6 CONFIG_PACKAGE_kmod-tun; do
+          for sym in CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_luci-app-oaf CONFIG_PACKAGE_kmod-oaf CONFIG_PACKAGE_luci-app-quickstart CONFIG_PACKAGE_luci-app-store CONFIG_PACKAGE_luci-theme-istorenas CONFIG_PACKAGE_kmod-nft-tproxy CONFIG_PACKAGE_dnsmasq-full CONFIG_PACKAGE_kmod-nft-nat CONFIG_PACKAGE_kmod-nf-nat6 CONFIG_PACKAGE_kmod-tun; do
             grep -q "^${sym}=y$" .config || { echo "ERROR: $sym 未启用"; exit 1; }
           done
 
@@ -98,4 +139,5 @@ jobs:
           echo "- 源码 commit: $SOURCE_COMMIT" >> $GITHUB_STEP_SUMMARY
           echo "- rootfs 分区: 1024 MB（镜像可上传；刷机后用 expand-root 脚本扩到整盘）" >> $GITHUB_STEP_SUMMARY
           echo "- 组件: OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4" >> $GITHUB_STEP_SUMMARY
+          echo "- UI: iStoreOS 风格（istorenas 主题 + quickstart 首页 + iStore 商店）" >> $GITHUB_STEP_SUMMARY
           echo "- 产物数量: $ARTIFACT_COUNT" >> $GITHUB_STEP_SUMMARY
