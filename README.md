@@ -1,6 +1,6 @@
 # ImmortalWrt 24.10.6 云编译项目
 
-OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4 + iStoreOS 风格 UI（首页/主题/商店），x86/64 平台。
+OpenClash + OpenAppFilter(OAF) + 原生 fullcone NAT + IPv6 NAT6 + nftables/Firewall4 + iStoreOS 风格 UI（首页/主题/商店），x86/64 平台。
 
 ## 编译前检查结论（2026-12-06 核实）
 
@@ -8,9 +8,9 @@ OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4
 |---|---|
 | 源码 tag | `v24.10.6` 存在（另有 v24.10.7） |
 | OpenClash 包 | `immortalwrt/luci` 的 `openwrt-24.10` 分支 `applications/luci-app-openclash`，feeds 自动拉取 |
-| sonic-fullcone | `mufeng05/openwrt-sonic-fullcone` master 分支脚本，支持内核 6.6 / 24.10 / fw4，IPv6 fullcone 可用 |
+| fullcone NAT | **用 ImmortalWrt 原生**：`firewall4` 自带 `001-firewall4-add-support-for-fullcone-nat.patch`，`DEPENDS` 自动拉入 `kmod-nft-fullcone`。**不要叠加 `mufeng05/openwrt-sonic-fullcone`**——它和原生补丁改同一批 `.uc` 文件（`ruleset.uc`/`zone-fullcone.uc`/`fw4.uc`），必然 `Hunk FAILED`（2026-12-06 实测已炸） |
 | 内核符号 | `kmod-nft-tproxy`、`kmod-nft-nat`、`kmod-nf-nat6`、`kmod-nft-offload`、`kmod-tun`、`kmod-inet-diag`、`kmod-tcp-bbr` 均在 v24.10.6 的 `netfilter.mk` / `netsupport.mk` 中确认存在 |
-| OpenAppFilter | `destan19/OpenAppFilter` master（最近提交 2026-12-02）；内核模块用 `nf_register_net_hooks` 挂 `NF_INET_PRE_ROUTING`，是 netfilter 通用钩子，不依赖 iptables/nftables 规则表，与 sonic-fullcone（NAT 表）挂点不同；workflow 中 clone 到 `package/OpenAppFilter` 随固件编译 |
+| OpenAppFilter | `destan19/OpenAppFilter` master（最近提交 2026-12-02）；内核模块用 `nf_register_net_hooks` 挂 `NF_INET_PRE_ROUTING`，是 netfilter 通用钩子，不依赖 iptables/nftables 规则表，与 fullcone（NAT 表）挂点不同；workflow 中 clone 到 `package/OpenAppFilter` 随固件编译 |
 | 防火墙路线 | 24.10 默认 Firewall4/nftables，配置中已排除 firewall3/iptables/ip6tables/ipset |
 | iStoreOS 风格 | 3 个 feed：`istoreos/istore`(main)、`linkease/nas-packages-luci`(main)、`linkease/nas-packages`(master)。首页=`luci-app-quickstart`，主题=`luci-theme-istorenas`(依赖 argon)，商店=`luci-app-store`+`luci-lib-taskd`/`luci-lib-xterm`/`taskd`。`quickstart` 服务要求 x86_64/aarch64/arm，本平台匹配 |
 | 镜像格式 | **squashfs-combined**（系统只读+overlay 可写，删 overlay 可恢复出厂，扩容更成熟）；overlay 设 1024MB，f2fs-tools 已编入固件。相比 ext4：无 NVMe 扩容后 sysupgrade 丢配置问题 |
@@ -21,7 +21,7 @@ OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4
 
 1. GitHub Actions artifact 上传有大小限制，5G 镜像传不上去；
 2. squashfs-combined 刷到硬盘后只占小分区，后面是空闲空间，用官方脚本扩 overlay 到整盘即可；
-3. 1024MB 足够容纳 OpenClash 全量 GeoSite/GeoIP 规则 + sonic-fullcone 补丁 + 日常插件。
+3. 1024MB 足够容纳 OpenClash 全量 GeoSite/GeoIP 规则 + 日常插件。
 4. squashfs 的系统分区是只读压缩的，你所有改动（配置、插件、规则）都在 overlay 里——改崩了删 overlay 就能恢复出厂，这是 ext4 做不到的。
 
 ## 为什么选 squashfs 而不是 ext4
@@ -82,16 +82,28 @@ sh /etc/uci-defaults/70-rootpt-resize
 
 会自动扩分区 → 重启 → 扩文件系统 → 再重启。`df -h` 确认根分区变成约 500G。
 
-### 5. 启用 fullcone
+### 5. 启用 fullcone（原生，不需要第三方补丁）
+
+ImmortalWrt 的 firewall4 补丁把开关放在 **defaults** 里（全局），并对**开启了 masq 的 zone** 生效：
 
 ```bash
-uci set firewall.@defaults[0].fullcone='1'
-uci set firewall.@zone[1].fullcone='1'
+# 先确认哪个 zone 是 wan（通常 zone[1]）
+uci show firewall | grep -E 'zone\[[0-9]+\]\.(name|masq)'
+
+uci set firewall.@defaults[0].fullcone='1'    # IPv4 全锥
+uci set firewall.@defaults[0].fullcone6='1'   # IPv6 全锥
+uci set firewall.@zone[1].masq='1'            # 该 zone 必须开 masq 才生效
+uci set firewall.@zone[1].masq6='1'
 uci commit firewall
 /etc/init.d/firewall restart
 
-nft list ruleset | grep fullcone
+# 验证：规则里出现 fullcone 表达式
+nft list ruleset | grep -i fullcone
+# 模块已加载
+lsmod | grep -i fullcone
 ```
+
+注意：fullcone 是对 masq 的替换，不是叠加；关掉 `fullcone` 后才走普通 masq。若 `nft list ruleset` 里没有 fullcone，先查 `lsmod | grep fullcone`——模块没加载说明 `kmod-nft-fullcone` 没编进固件。
 
 ### 6. OpenAppFilter 配置要点
 

@@ -66,13 +66,23 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Apply sonic-fullcone patch
+      - name: Verify native fullcone support (no third-party patch)
         run: |
           cd openwrt
-          curl -sSL https://raw.githubusercontent.com/mufeng05/openwrt-sonic-fullcone/master/add_sonic_fullcone.sh -o add_sonic_fullcone.sh
-          bash add_sonic_fullcone.sh
-          echo "--- patches applied ---"
-          ls target/linux/generic/hack-6.6/*sonic* 2>/dev/null || true
+          P="package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch"
+          echo "--- firewall4 现有补丁 ---"
+          ls package/network/config/firewall4/patches/
+          if [ ! -f "$P" ]; then
+            echo "!! 未找到 ImmortalWrt 原生 fullcone 补丁，fullcone 将不可用"
+            exit 1
+          fi
+          CNT=$(ls package/network/config/firewall4/patches/ | grep -ci fullcone)
+          echo "fullcone 相关补丁数量: $CNT"
+          if [ "$CNT" -gt 1 ]; then
+            echo "!! 存在多个 fullcone 补丁，必然冲突（sonic-fullcone 与原生补丁改同一批文件）"
+            exit 1
+          fi
+          echo "✓ 仅原生 fullcone 补丁，配置开关: firewall.@defaults[0].fullcone / fullcone6"
 
       - name: Clone OpenAppFilter (OAF)
         run: |
@@ -111,7 +121,7 @@ jobs:
           echo "--- key config check ---"
           grep -E 'CONFIG_TARGET_ROOTFS_SQUASHFS|CONFIG_TARGET_ROOTFS_PARTSIZE|CONFIG_PACKAGE_f2fs-tools|CONFIG_PACKAGE_luci-app-openclash|CONFIG_PACKAGE_luci-app-oaf|CONFIG_PACKAGE_kmod-oaf|CONFIG_PACKAGE_luci-app-quickstart|CONFIG_PACKAGE_luci-app-store|CONFIG_PACKAGE_luci-theme-istorenas|CONFIG_PACKAGE_kmod-nft-tproxy|CONFIG_PACKAGE_dnsmasq-full|CONFIG_PACKAGE_kmod-nft-nat|CONFIG_PACKAGE_kmod-nf-nat6|CONFIG_PACKAGE_kmod-nft-offload|CONFIG_PACKAGE_firewall4' .config
           echo "--- config sanity: 必须全部命中，否则编译产物会缺功能 ---"
-          for sym in CONFIG_TARGET_ROOTFS_SQUASHFS CONFIG_PACKAGE_f2fs-tools CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_luci-app-oaf CONFIG_PACKAGE_kmod-oaf CONFIG_PACKAGE_luci-app-quickstart CONFIG_PACKAGE_luci-app-store CONFIG_PACKAGE_luci-theme-istorenas CONFIG_PACKAGE_kmod-nft-tproxy CONFIG_PACKAGE_dnsmasq-full CONFIG_PACKAGE_kmod-nft-nat CONFIG_PACKAGE_kmod-nf-nat6 CONFIG_PACKAGE_kmod-tun; do
+          for sym in CONFIG_TARGET_ROOTFS_SQUASHFS CONFIG_PACKAGE_f2fs-tools CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_luci-app-oaf CONFIG_PACKAGE_kmod-oaf CONFIG_PACKAGE_luci-app-quickstart CONFIG_PACKAGE_luci-app-store CONFIG_PACKAGE_luci-theme-istorenas CONFIG_PACKAGE_kmod-nft-tproxy CONFIG_PACKAGE_dnsmasq-full CONFIG_PACKAGE_kmod-nft-nat CONFIG_PACKAGE_kmod-nf-nat6 CONFIG_PACKAGE_kmod-nft-fullcone CONFIG_PACKAGE_kmod-tun; do
             grep -q "^${sym}=y$" .config || { echo "ERROR: $sym 未启用"; exit 1; }
           done
 
@@ -241,6 +251,6 @@ jobs:
           echo "### ImmortalWrt 24.10.6 编译完成" >> $GITHUB_STEP_SUMMARY
           echo "- 源码 commit: $SOURCE_COMMIT" >> $GITHUB_STEP_SUMMARY
           echo "- 镜像: squashfs-combined，overlay 1024 MB（刷机后用 expand-root 脚本扩 overlay 到整盘）" >> $GITHUB_STEP_SUMMARY
-          echo "- 组件: OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4" >> $GITHUB_STEP_SUMMARY
+          echo "- 组件: OpenClash + OpenAppFilter(OAF) + 原生 fullcone(NAT) + IPv6 NAT6 + nftables/Firewall4" >> $GITHUB_STEP_SUMMARY
           echo "- UI: iStoreOS 风格（istorenas 主题 + quickstart 首页 + iStore 商店）" >> $GITHUB_STEP_SUMMARY
           echo "- 产物数量: $ARTIFACT_COUNT" >> $GITHUB_STEP_SUMMARY
