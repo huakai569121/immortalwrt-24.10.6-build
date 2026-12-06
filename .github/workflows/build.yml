@@ -36,11 +36,9 @@ jobs:
       - name: Add iStoreOS feeds (quickstart / store / theme)
         run: |
           cd openwrt
-          cat >> feeds.conf.default <<'EOF'
-src-git istore https://github.com/istoreos/istore.git;main
-src-git nasluci https://github.com/linkease/nas-packages-luci.git;main
-src-git nas https://github.com/linkease/nas-packages.git;master
-EOF
+          echo 'src-git istore https://github.com/istoreos/istore.git;main' >> feeds.conf.default
+          echo 'src-git nasluci https://github.com/linkease/nas-packages-luci.git;main' >> feeds.conf.default
+          echo 'src-git nas https://github.com/linkease/nas-packages.git;master' >> feeds.conf.default
           echo "--- feeds.conf.default ---"
           tail -5 feeds.conf.default
 
@@ -75,25 +73,17 @@ EOF
         run: |
           cd openwrt
           mkdir -p files/etc/uci-defaults
-          cat > files/etc/uci-defaults/99_istoreos_style <<'EOF'
-#!/bin/sh
-# 默认使用 iStoreOS 风格主题
-uci -q batch <<-EOU >/dev/null
-    set luci.main.mediaurlbase=/luci-static/istorenas
-    set luci.main.lang=zh_cn
-    commit luci
-EOU
-# 首页指向 quickstart 向导页
-uci -q batch <<-EOU >/dev/null
-    set luci.core.homepage=/cgi-bin/luci/admin/quickstart
-    commit luci
-EOU
-rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
-exit 0
-EOF
-          chmod +x files/etc/uci-defaults/99_istoreos_style
+          STYLE_FILE=files/etc/uci-defaults/99_istoreos_style
+          echo '#!/bin/sh' > "$STYLE_FILE"
+          echo 'uci -q set luci.main.mediaurlbase=/luci-static/istorenas' >> "$STYLE_FILE"
+          echo 'uci -q set luci.main.lang=zh_cn' >> "$STYLE_FILE"
+          echo 'uci -q set luci.core.homepage=/cgi-bin/luci/admin/quickstart' >> "$STYLE_FILE"
+          echo 'uci -q commit luci' >> "$STYLE_FILE"
+          echo 'rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*' >> "$STYLE_FILE"
+          echo 'exit 0' >> "$STYLE_FILE"
+          chmod +x "$STYLE_FILE"
           echo "--- uci-default created ---"
-          cat files/etc/uci-defaults/99_istoreos_style
+          cat "$STYLE_FILE"
 
       - name: Install config
         run: |
