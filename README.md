@@ -13,15 +13,24 @@ OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4
 | OpenAppFilter | `destan19/OpenAppFilter` master（最近提交 2026-12-02）；内核模块用 `nf_register_net_hooks` 挂 `NF_INET_PRE_ROUTING`，是 netfilter 通用钩子，不依赖 iptables/nftables 规则表，与 sonic-fullcone（NAT 表）挂点不同；workflow 中 clone 到 `package/OpenAppFilter` 随固件编译 |
 | 防火墙路线 | 24.10 默认 Firewall4/nftables，配置中已排除 firewall3/iptables/ip6tables/ipset |
 | iStoreOS 风格 | 3 个 feed：`istoreos/istore`(main)、`linkease/nas-packages-luci`(main)、`linkease/nas-packages`(master)。首页=`luci-app-quickstart`，主题=`luci-theme-istorenas`(依赖 argon)，商店=`luci-app-store`+`luci-lib-taskd`/`luci-lib-xterm`/`taskd`。`quickstart` 服务要求 x86_64/aarch64/arm，本平台匹配 |
-| rootfs 分区 | 设 1024MB（默认仅 160MB 装不下 OpenClash）；镜像 gzip 后约 100MB 可上传 artifact，刷机后扩容到整盘 |
+| 镜像格式 | **squashfs-combined**（系统只读+overlay 可写，删 overlay 可恢复出厂，扩容更成熟）；overlay 设 1024MB，f2fs-tools 已编入固件。相比 ext4：无 NVMe 扩容后 sysupgrade 丢配置问题 |
 
 **修正记录**：原需求中的 `ip6tables-mod-nat` 属于 iptables 路线，与 nftables 冲突，已移除；IPv6 NAT 改用 `kmod-nf-nat6` + `kmod-nft-nat`，IPv6 代理由 OpenClash 的 nft-tproxy 处理。**rootfs 5G 已改为 1G**，理由见下。
 
-## 为什么 rootfs 不设 5G
+## 为什么 overlay 不设 5G
 
 1. GitHub Actions artifact 上传有大小限制，5G 镜像传不上去；
-2. ext4-combined 镜像刷到硬盘后，分区表后面是空闲空间，用官方脚本一键扩到整盘即可；
+2. squashfs-combined 刷到硬盘后只占小分区，后面是空闲空间，用官方脚本扩 overlay 到整盘即可；
 3. 1024MB 足够容纳 OpenClash 全量 GeoSite/GeoIP 规则 + sonic-fullcone 补丁 + 日常插件。
+4. squashfs 的系统分区是只读压缩的，你所有改动（配置、插件、规则）都在 overlay 里——改崩了删 overlay 就能恢复出厂，这是 ext4 做不到的。
+
+## 为什么选 squashfs 而不是 ext4
+
+- **扩容更稳**：squashfs 只扩 overlay，系统分区不动。ext4 要只读挂载根分区 + loop 设备 + e2fsck + resize2fs，官方 wiki 明确记录旧版脚本曾损坏 ext4 根分区。
+- **可恢复出厂**：squashfs 删 overlay 即回到初始状态；ext4 系统和配置混在一起，改崩只能重刷。
+- **NVMe 友好**：官方测试确认 ext4 扩容后 sysupgrade 会丢配置，squashfs 无此问题。
+- **镜像更小**：压缩率更高，artifact 上传更快。
+- 注意：squashfs overlay ≥100MB 用 f2fs，扩容需要 `f2fs-tools`，已编入固件。
 
 ## 使用步骤
 
@@ -51,9 +60,9 @@ git push -u origin main
 
 ### 3. 刷机
 
-下载 `*-generic-ext4-combined.img.gz`，解压后用 balenaEtcher 或 dd 写入 X86 硬盘。
+下载 `*-generic-squashfs-combined.img.gz`（如需 UEFI 引导选 `*-squashfs-combined-efi.img.gz`），解压后用 balenaEtcher 或 dd 写入 X86 硬盘。
 
-### 4. 刷机后扩容到整盘
+### 4. 刷机后扩容 overlay 到整盘
 
 ```bash
 # 备份配置
@@ -62,6 +71,8 @@ sysupgrade -b /tmp/backup.tar.gz
 
 opkg update
 opkg install parted losetup resize2fs blkid e2fsprogs
+# squashfs overlay >=100MB 是 f2fs，脚本需要 f2fs-tools 才能扩文件系统
+# 本项目已编入固件；若提示缺失再手动装：opkg install f2fs-tools
 
 wget -O expand-root.sh "https://openwrt.org/_export/code/docs/guide-user/advanced/expand_root?codeblock=3"
 chmod +x expand-root.sh

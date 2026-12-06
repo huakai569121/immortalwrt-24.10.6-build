@@ -91,9 +91,9 @@ jobs:
           cp ../.config .config
           make defconfig
           echo "--- key config check ---"
-          grep -E 'CONFIG_TARGET_ROOTFS_PARTSIZE|CONFIG_PACKAGE_luci-app-openclash|CONFIG_PACKAGE_luci-app-oaf|CONFIG_PACKAGE_kmod-oaf|CONFIG_PACKAGE_luci-app-quickstart|CONFIG_PACKAGE_luci-app-store|CONFIG_PACKAGE_luci-theme-istorenas|CONFIG_PACKAGE_kmod-nft-tproxy|CONFIG_PACKAGE_dnsmasq-full|CONFIG_PACKAGE_kmod-nft-nat|CONFIG_PACKAGE_kmod-nf-nat6|CONFIG_PACKAGE_kmod-nft-offload|CONFIG_PACKAGE_firewall4' .config
+          grep -E 'CONFIG_TARGET_ROOTFS_SQUASHFS|CONFIG_TARGET_ROOTFS_PARTSIZE|CONFIG_PACKAGE_f2fs-tools|CONFIG_PACKAGE_luci-app-openclash|CONFIG_PACKAGE_luci-app-oaf|CONFIG_PACKAGE_kmod-oaf|CONFIG_PACKAGE_luci-app-quickstart|CONFIG_PACKAGE_luci-app-store|CONFIG_PACKAGE_luci-theme-istorenas|CONFIG_PACKAGE_kmod-nft-tproxy|CONFIG_PACKAGE_dnsmasq-full|CONFIG_PACKAGE_kmod-nft-nat|CONFIG_PACKAGE_kmod-nf-nat6|CONFIG_PACKAGE_kmod-nft-offload|CONFIG_PACKAGE_firewall4' .config
           echo "--- config sanity: 必须全部命中，否则编译产物会缺功能 ---"
-          for sym in CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_luci-app-oaf CONFIG_PACKAGE_kmod-oaf CONFIG_PACKAGE_luci-app-quickstart CONFIG_PACKAGE_luci-app-store CONFIG_PACKAGE_luci-theme-istorenas CONFIG_PACKAGE_kmod-nft-tproxy CONFIG_PACKAGE_dnsmasq-full CONFIG_PACKAGE_kmod-nft-nat CONFIG_PACKAGE_kmod-nf-nat6 CONFIG_PACKAGE_kmod-tun; do
+          for sym in CONFIG_TARGET_ROOTFS_SQUASHFS CONFIG_PACKAGE_f2fs-tools CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_luci-app-oaf CONFIG_PACKAGE_kmod-oaf CONFIG_PACKAGE_luci-app-quickstart CONFIG_PACKAGE_luci-app-store CONFIG_PACKAGE_luci-theme-istorenas CONFIG_PACKAGE_kmod-nft-tproxy CONFIG_PACKAGE_dnsmasq-full CONFIG_PACKAGE_kmod-nft-nat CONFIG_PACKAGE_kmod-nf-nat6 CONFIG_PACKAGE_kmod-tun; do
             grep -q "^${sym}=y$" .config || { echo "ERROR: $sym 未启用"; exit 1; }
           done
 
@@ -127,7 +127,7 @@ jobs:
         run: |
           echo "### ImmortalWrt 24.10.6 编译完成" >> $GITHUB_STEP_SUMMARY
           echo "- 源码 commit: $SOURCE_COMMIT" >> $GITHUB_STEP_SUMMARY
-          echo "- rootfs 分区: 1024 MB（镜像可上传；刷机后用 expand-root 脚本扩到整盘）" >> $GITHUB_STEP_SUMMARY
+          echo "- 镜像: squashfs-combined，overlay 1024 MB（刷机后用 expand-root 脚本扩 overlay 到整盘）" >> $GITHUB_STEP_SUMMARY
           echo "- 组件: OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4" >> $GITHUB_STEP_SUMMARY
           echo "- UI: iStoreOS 风格（istorenas 主题 + quickstart 首页 + iStore 商店）" >> $GITHUB_STEP_SUMMARY
           echo "- 产物数量: $ARTIFACT_COUNT" >> $GITHUB_STEP_SUMMARY
