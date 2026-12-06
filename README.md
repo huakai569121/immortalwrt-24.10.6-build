@@ -1,6 +1,6 @@
 # ImmortalWrt 24.10.6 云编译项目
 
-OpenClash + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4，x86/64 平台。
+OpenClash + OpenAppFilter(OAF) + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4，x86/64 平台。
 
 ## 编译前检查结论（2026-12-06 核实）
 
@@ -10,6 +10,7 @@ OpenClash + sonic-fullcone + IPv6 NAT6 + nftables/Firewall4，x86/64 平台。
 | OpenClash 包 | `immortalwrt/luci` 的 `openwrt-24.10` 分支 `applications/luci-app-openclash`，feeds 自动拉取 |
 | sonic-fullcone | `mufeng05/openwrt-sonic-fullcone` master 分支脚本，支持内核 6.6 / 24.10 / fw4，IPv6 fullcone 可用 |
 | 内核符号 | `kmod-nft-tproxy`、`kmod-nft-nat`、`kmod-nf-nat6`、`kmod-nft-offload`、`kmod-tun`、`kmod-inet-diag`、`kmod-tcp-bbr` 均在 v24.10.6 的 `netfilter.mk` / `netsupport.mk` 中确认存在 |
+| OpenAppFilter | `destan19/OpenAppFilter` master（最近提交 2026-12-02）；内核模块用 `nf_register_net_hooks` 挂 `NF_INET_PRE_ROUTING`，是 netfilter 通用钩子，不依赖 iptables/nftables 规则表，与 sonic-fullcone（NAT 表）挂点不同；workflow 中 clone 到 `package/OpenAppFilter` 随固件编译 |
 | 防火墙路线 | 24.10 默认 Firewall4/nftables，配置中已排除 firewall3/iptables/ip6tables/ipset |
 | rootfs 分区 | 设 1024MB（默认仅 160MB 装不下 OpenClash）；镜像 gzip 后约 100MB 可上传 artifact，刷机后扩容到整盘 |
 
@@ -80,7 +81,16 @@ uci commit firewall
 nft list ruleset | grep fullcone
 ```
 
-### 6. OpenClash 配置要点
+### 6. OpenAppFilter 配置要点
+
+- 入口：LuCI → 服务 → 应用过滤（或"管控"菜单）
+- 三件套已随固件编译：`kmod-oaf`（内核识别）+ `appfilter`（服务/统计）+ `luci-app-oaf`（界面）
+- 打开"应用过滤"和"应用记录"，工作模式用**网关模式**（旁路由模式无法统计下行速率）
+- **特征库必须更新**：默认库可能不匹配国内环境，去 openappfilter.com 下载中国区特征库，在"App 特征"页导入
+- 与 OpenClash 共存：两者都挂 PREROUTING，OAF 做识别/拦截、OpenClash 做重定向。建议初期 OAF 只开统计和观察，拦截规则小范围试用，确认不影响代理分流后再扩大
+- 验证内核模块加载：`lsmod | grep oaf`；查看识别记录：`appfilter` 服务日志
+
+### 7. OpenClash 配置要点
 
 - 运行模式：**Fake-IP + TUN**
 - 内核版本若为 0.48.x，TUN stack 改成 `mixed`（默认 `mips` 在旧内核会启动失败）
