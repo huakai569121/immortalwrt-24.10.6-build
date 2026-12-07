@@ -20,8 +20,12 @@ name: Build ImmortalWrt 24.10.6 (OpenClash + fullcone + IPv6)
 
 on:
   workflow_dispatch:
+  # 只在 .config 变更时推送触发；改 workflow 文件本身不再自动跑，
+  # 避免新增其他 workflow 时连带触发一次 3.5 小时的 OpenClash 编译。
   push:
     branches: [ main, master ]
+    paths:
+      - '.config'
 
 jobs:
   build:
