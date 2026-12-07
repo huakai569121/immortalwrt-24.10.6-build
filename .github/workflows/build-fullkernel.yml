@@ -1,17 +1,18 @@
 # =============================================================================
-# ImmortalWrt 24.10.6 —— 内核齐全版（full-kernel + OAF）
+# ImmortalWrt 24.10.6 —— 全中文开箱版（内核齐全 + 无无线 + OAF）
 #
 # 与 build.yml 的区别：
 #   - 不集成 OpenClash / iStore 商店 / iStoreOS 主题（用户自行安装插件）
 #   - 只预置 OpenAppFilter(OAF)：kmod-oaf + appfilter + luci-app-oaf
 #   - 内核模块覆盖面向"尽量齐全"：虚拟化/docker、nft 全家桶、全文件系统、
-#     USB、常见有线网卡、mt76/ath 无线
+#     USB、常见有线网卡；无线驱动 / wpad / wifi-scripts 全部剔除
+#   - 开箱简体中文 + 北京时间（files/etc/uci-defaults/zz-chs-defaults）
 #   - rootfs 2048MB（模块多，留余量）
 #
 # 触发方式：手动 workflow_dispatch，或推送本文件 / configs/fullkernel.config
 # =============================================================================
 
-name: Build ImmortalWrt 24.10.6 (full-kernel + OAF)
+name: Build ImmortalWrt 24.10.6 (全中文 + 无无线 + OAF)
 
 on:
   workflow_dispatch:
@@ -20,6 +21,7 @@ on:
     paths:
       - '.github/workflows/build-fullkernel.yml'
       - 'configs/fullkernel.config'
+      - 'files/etc/uci-defaults/*'
 
 jobs:
   build:
@@ -78,6 +80,15 @@ jobs:
           echo "--- 注册的 OAF 包 ---"
           grep -rl "PKG_NAME" package/OpenAppFilter --include=Makefile | head
 
+      - name: Install custom defaults (中文 + 北京时间)
+        run: |
+          mkdir -p openwrt/files/etc/uci-defaults
+          cp files/etc/uci-defaults/* openwrt/files/etc/uci-defaults/
+          chmod +x openwrt/files/etc/uci-defaults/*
+          echo "--- 写入镜像的 uci-defaults（顺序执行，zz- 最后生效）---"
+          ls -l openwrt/files/etc/uci-defaults/
+          cat openwrt/files/etc/uci-defaults/zz-chs-defaults
+
       - name: Install config
         run: |
           cd openwrt
@@ -101,7 +112,12 @@ jobs:
             CONFIG_PACKAGE_kmod-usb-storage \
             CONFIG_PACKAGE_kmod-oaf \
             CONFIG_PACKAGE_appfilter \
-            CONFIG_PACKAGE_luci-app-oaf ; do
+            CONFIG_PACKAGE_luci-app-oaf \
+            CONFIG_LUCI_LANG_zh_Hans \
+            CONFIG_PACKAGE_luci-i18n-base-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-firewall-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn \
+            CONFIG_PACKAGE_luci-app-package-manager ; do
             grep -q "^${sym}=y$" .config || { echo "ERROR: ${sym} 未启用"; exit 1; }
             echo "  OK   ${sym}=y"
           done
@@ -121,6 +137,22 @@ jobs:
             grep -q "^${sym}=y$" .config || { echo "  DROPPED ${sym}"; MISSING=$((MISSING+1)); }
           done < <(grep '^CONFIG_PACKAGE_.*=y$' ../configs/fullkernel.config | sed 's/=y$//')
           echo "被丢弃符号数: $MISSING（不影响构建，说明该包名在 24.10.6 里不存在或改名了）"
+
+          echo "===== 5) 无线组件必须全部移除（x86 软路由无无线模块）====="
+          WIFI_LEFT=0
+          for sym in \
+            CONFIG_PACKAGE_kmod-cfg80211 \
+            CONFIG_PACKAGE_kmod-mac80211 \
+            CONFIG_PACKAGE_wpad-basic-mbedtls \
+            CONFIG_PACKAGE_wpad-basic-wolfssl \
+            CONFIG_PACKAGE_wifi-scripts ; do
+            if grep -q "^${sym}=y$" .config; then
+              echo "  ERROR ${sym}=y 仍被启用（无线未剔除）"; WIFI_LEFT=$((WIFI_LEFT+1))
+            else
+              echo "  OK   ${sym} 已移除"
+            fi
+          done
+          [ "$WIFI_LEFT" -eq 0 ] || { echo "!! 无线组件没清干净，提前中止（避免白编 40 分钟）"; exit 1; }
 
       # ---------- 快速前置检查：10 分钟内暴露补丁/源码类问题 ----------
       - name: Fast preflight (firewall4 + OAF prepare)
@@ -210,7 +242,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-error-log-fullkernel
+          name: build-error-log-chs
           path: errout/errors.txt
           retention-days: 3
           if-no-files-found: ignore
@@ -225,17 +257,18 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-24.10.6-x86-64-fullkernel-oaf
+          name: immortalwrt-24.10.6-x86-64-chs-nolan
           path: artifacts/*
           retention-days: 7
           if-no-files-found: error
 
       - name: Build summary
         run: |
-          echo "### ImmortalWrt 24.10.6 内核齐全版编译完成" >> $GITHUB_STEP_SUMMARY
+          echo "### ImmortalWrt 24.10.6 全中文开箱版编译完成" >> $GITHUB_STEP_SUMMARY
           echo "- 源码 commit: $SOURCE_COMMIT" >> $GITHUB_STEP_SUMMARY
           echo "- 镜像: squashfs-combined，rootfs 2048 MB（刷机后可扩 overlay 到整盘）" >> $GITHUB_STEP_SUMMARY
+          echo "- 语言: 开箱简体中文（luci.main.lang=zh_cn），时区 CST-8 / Asia/Shanghai，NTP 阿里+腾讯+cn.pool" >> $GITHUB_STEP_SUMMARY
           echo "- 预置: OpenAppFilter (kmod-oaf + appfilter + luci-app-oaf) + 原生 fullcone + IPv6 NAT6" >> $GITHUB_STEP_SUMMARY
-          echo "- 内核模块: 虚拟化/docker + nft 全家桶 + 全文件系统 + USB + 常见网卡/无线" >> $GITHUB_STEP_SUMMARY
+          echo "- 内核模块: 虚拟化/docker + nft 全家桶 + 全文件系统 + USB + 常见有线网卡（无线驱动/wpad 已剔除）" >> $GITHUB_STEP_SUMMARY
           echo "- 未预置: OpenClash / iStore 商店 / iStoreOS 主题（自行安装）" >> $GITHUB_STEP_SUMMARY
           echo "- 产物数量: $ARTIFACT_COUNT" >> $GITHUB_STEP_SUMMARY
