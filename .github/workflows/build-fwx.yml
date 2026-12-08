@@ -26,6 +26,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 330
 
+    env:
+      CCACHE_DIR: /home/runner/.ccache
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 4G
+
     steps:
       - name: Checkout build repo
         uses: actions/checkout@v4
@@ -48,6 +53,24 @@ jobs:
           git clone --depth 1 --branch v24.10.6 https://github.com/immortalwrt/immortalwrt.git openwrt
           cd openwrt
           echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+
+      # ---------- 跨 run 缓存：省掉工具链重编（~40min）+ 源码重复下载（~6min）----------
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-fwx-${{ hashFiles('configs/fwx.config') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-fwx-${{ hashFiles('configs/fwx.config') }}-
+            ccache-fwx-
+          # 说明：key 带 run_id 保证每次都能写新缓存；restore-keys 命中旧缓存实现复用
+
+      - name: Restore dl cache
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: dl-fwx-${{ hashFiles('configs/fwx.config') }}
+          restore-keys: dl-fwx-
 
       - name: Update feeds (只装官方 feeds)
         run: |
@@ -245,6 +268,8 @@ jobs:
           kill "$HEART" 2>/dev/null || true
           echo "===== make 退出码: $RC ====="
           echo "===== 日志总行数: $(wc -l < "$LOG") ====="
+          echo "===== ccache 统计（健康命中率 >60%）====="
+          ccache -s 2>/dev/null | grep -E 'Cacheable calls|Hits|Misses|Hit rate|Primary storage' | head -8 || echo "ccache 未启用或未安装"
           exit "$RC"
 
       - name: Extract build errors
